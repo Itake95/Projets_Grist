@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes inscriptions</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+  :root { --fond:#fff; --texte:#1c2530; --ligne:#c9d0d8; --label:#4a5563; --accent:#1f6feb; --alerte:#ffcf85; --bleu-clair:#8ec1ff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fond:#1b2028; --texte:#e6eaf0; --ligne:#3a4350; --label:#a5b0bf; --accent:#6ea8ff; --alerte:#8a5a12; --bleu-clair:#3f6fae; }
+  }
+  body { margin:0; font:13px system-ui, sans-serif; background:var(--fond); color:var(--texte); }
+  .recherche { padding:12px; display:flex; flex-direction:column; gap:6px; max-width:420px; }
+  .recherche label { font-weight:600; font-size:14px; }
+  .recherche input { font:inherit; padding:8px 10px; border:1px solid var(--ligne); border-radius:4px; background:var(--fond); color:inherit; }
+  .recherche input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .vide { padding:0 12px 16px; }
+  .fiche { padding:12px; border-top:3px solid var(--ligne); }
+  .ligne { display:grid; gap:16px; margin-bottom:14px; }
+  .cadre { border:1px solid var(--bleu-clair); border-radius:4px; padding:12px 12px 0; margin-top:4px; }
+  .champ { min-width:0; }
+  .champ .nom { font-size:11px; font-weight:700; color:var(--label); margin-bottom:3px; }
+  .champ .val { min-height:18px; padding:3px 6px; border:1px solid var(--ligne); border-radius:2px; overflow-wrap:anywhere; }
+  .champ .val.num { text-align:right; }
+  .champ .val.alerte { background:var(--alerte); }
+  /* Champs de saisie : même aspect que les champs en lecture seule */
+  .champ input.val, .champ select.val, .champ textarea.val { display:block; width:100%; box-sizing:border-box; min-height:26px; font:inherit; background:transparent; color:inherit; }
+  .champ textarea.val { resize:vertical; }
+  /* Champs à remplir : cadre plus épais (padding réduit de 1px pour garder la même taille) */
+  .champ input.val, .champ select.val, .champ textarea.val { border:2px solid var(--accent); padding:2px 5px; }
+  .champ input.val:focus-visible, .champ select.val:focus-visible, .champ textarea.val:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+</style>
+</head>
+<body>
+<div class="recherche">
+  <label for="mail">Entre ton adresse mail pour afficher tes inscriptions</label>
+  <input id="mail" type="email" autocomplete="email" placeholder="prenom.nom@ac-versailles.fr">
+</div>
+<div id="fiches"></div>
+<div id="msg" class="vide"></div>
+
+<script>
+  // ---- À MODIFIER ICI ----
+  const COLONNES_MAIL = ["MAILENS", "MAILENS2"];
+
+  // Disposition : une ligne du tableau = une rangée de la fiche.
+  // Chaque champ : [colonne Grist, libellé affiché, option]
+  // option : "num" (aligné à droite), "alerte-si-vide" (fond orangé si vide), "edit" (champ modifiable par l'enseignant)
+  // ⚠ Vérifier que les identifiants de colonnes ci-dessous correspondent à ceux de votre table Grist
+  const DISPOSITION = [
+    [["Cree_le", "Créé le"]],
+    [["COMITE", "COMITE"]],
+    [["UAI", "UAI"], ["ECOLE", "ECOLE"]],
+    [["MAILECOLE", "MAILECOLE"], ["TELECOLE", "TELECOLE"]],
+    [["NOMENS", "NOMENS"], ["MAILENS", "MAILENS"]],
+    [["CPG","CPG","num"], ["CE1G","CE1G","num"], ["CE2G","CE2G","num"], ["CM1G","CM1G","num"], ["CM2G","CM2G","num"]],
+    [["CPF","CPF","num"], ["CE1F","CE1F","num"], ["CE2F","CE2F","num"], ["CM1F","CM1F","num"], ["CM2F","CM2F","num"]],
+    [["EFFTOTAL", "EFFTOTAL", "num"]],
+    [["COMMENTAIRE", "COMMENTAIRE"]],
+    [["FOOTALECOLE", "FOOTALECOLE"], ["USEP", "USEP"]],
+    [["BESOININT", "BESOININT"], ["LIEU1", "LIEU1"]],
+    [["RENCONTRE", "RENCONTRE"]],
+    // Avant-dernière ligne
+    [["Disponibilite_du_comite", "Disponibilité du comité", "alerte-si-vide"], ["NB_EQUIPE", "NB EQUIPE"]],
+    // Dernière ligne : champs de saisie
+    [["Decision_PE_suite_reponse_comite", "Décision PE suite réponse comité", "edit"],
+     ["VALIDATION_DATE_RENCONTRE", "VALIDATION DATE RENCONTRE", "edit"]],
+    // Dernière ligne : commentaire libre de l'enseignant
+    [["Commentaire_ens", "Commentaire ens", "edit-texte"]]
+  ];
+
+  // Facultatif : si un champ modifiable est une liste de choix, indiquer ici les valeurs
+  // autorisées (exactement comme dans Grist) pour afficher une liste déroulante.
+  // Exemple : "Decision_PE_suite_reponse_comite": ["Accepte", "Refuse"]
+  const CHOIX = {
+    "Decision_PE_suite_reponse_comite": [
+      "Je continue seul, je m'engage à mettre en oeuvre une séquence d'apprentissage, à effectuer une production culturelle et à participer aux rencontres départementales.",
+      "Je renonce à ma participation au dispositif départemental."
+    ],
+    "VALIDATION_DATE_RENCONTRE": ["OUI", "NON"]
+  };
+  // ------------------------
+
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+  function dateHeure(d) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "numeric", minute: "2-digit", hour12: true
+    }).formatToParts(d).map(x => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}${p.dayPeriod.toLowerCase()}`;
+  }
+
+  function format(v, col) {
+    if (v === null || v === undefined) return "";
+    if (v instanceof Date) return dateHeure(v);
+    if (typeof v === "boolean") return v ? "vrai" : "faux";
+    if (col === "RENCONTRE" && v === 0) return "";
+    if (Array.isArray(v)) return v.join(", ");
+    if (typeof v === "object") return v.details || JSON.stringify(v);
+    return v;
+  }
+
+  const adresses = v => String(v ?? "").toLowerCase().split(/[;,\s]+/).filter(Boolean);
+
+  function saisie(r, col, txt, multiligne) {
+    const attrs = ' class="val" data-id="' + esc(r.id) + '" data-col="' + esc(col) + '"';
+    if (multiligne) {
+      return '<textarea rows="3"' + attrs + '>' + esc(txt) + '</textarea>';
+    }
+    if (CHOIX[col] && CHOIX[col].length) {
+      // Si la valeur actuelle n'est pas dans la liste, on la garde pour ne pas la perdre à l'affichage
+      const liste = (txt && !CHOIX[col].includes(txt)) ? CHOIX[col].concat([txt]) : CHOIX[col];
+      const options = ['<option value=""></option>'].concat(
+        liste.map(o => '<option value="' + esc(o) + '"' + (o === txt ? " selected" : "") + '>' + esc(o) + '</option>')
+      );
+      return '<select' + attrs + ' title="' + esc(txt) + '">' + options.join("") + '</select>';
+    }
+    return '<input type="text"' + attrs + ' value="' + esc(txt) + '">';
+  }
+
+  const NB_LIGNES_CADRE = 4; // nombre de dernières lignes entourées d'un cadre
+
+  function fiche(r) {
+    const n = DISPOSITION.length;
+    return '<section class="fiche">' + DISPOSITION.map((rangee, i) =>
+      (i === n - NB_LIGNES_CADRE ? '<div class="cadre">' : '') +
+      '<div class="ligne" style="grid-template-columns:repeat(' + rangee.length + ',1fr)">' +
+      rangee.map(([col, libelle, opt]) => {
+        const txt = format(r[col], col);
+        if (opt === "edit" || opt === "edit-texte") {
+          return '<div class="champ"><div class="nom">' + esc(libelle) + '</div>' +
+                 saisie(r, col, String(txt), opt === "edit-texte") + '</div>';
+        }
+        const cls = "val" + (opt === "num" ? " num" : "") +
+                    (opt === "alerte-si-vide" && txt === "" ? " alerte" : "");
+        return '<div class="champ"><div class="nom">' + esc(libelle) + '</div>' +
+               '<div class="' + cls + '">' + esc(txt) + '</div></div>';
+      }).join("") + '</div>' +
+      (i === n - 1 ? '</div>' : '')
+    ).join("") + '</section>';
+  }
+
+  let toutes = [];
+  const champ = document.getElementById("mail");
+  const msg = document.getElementById("msg");
+  const zone = document.getElementById("fiches");
+
+  function afficher() {
+    const saisieMail = champ.value.trim().toLowerCase();
+    zone.innerHTML = "";
+    if (!saisieMail) { msg.textContent = ""; return; }
+
+    // Correspondance exacte avec l'une des adresses de la ligne
+    const lignes = toutes.filter(r => COLONNES_MAIL.some(c => adresses(r[c]).includes(saisieMail)));
+    if (!lignes.length) { msg.textContent = "Aucune inscription trouvée pour cette adresse."; return; }
+
+    msg.textContent = "";
+    zone.innerHTML = lignes.map(fiche).join("");
+  }
+
+  champ.addEventListener("input", afficher);
+
+  // Enregistrement dans Grist dès que l'enseignant quitte le champ / change la valeur
+  zone.addEventListener("change", async e => {
+    const el = e.target;
+    if (!el.dataset || !el.dataset.col) return;
+    try {
+      await grist.getTable().update({ id: Number(el.dataset.id), fields: { [el.dataset.col]: el.value } });
+    } catch (err) {
+      msg.textContent = "Erreur : l'enregistrement a échoué (" + (err && err.message ? err.message : err) + ").";
+    }
+  });
+
+  grist.ready({ requiredAccess: "full" });
+  grist.onRecords(records => { toutes = records; afficher(); }, { includeColumns: "normal" });
+</script>
+</body>
+</html>
